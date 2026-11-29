@@ -35,6 +35,12 @@ h1 small{font-family:var(--mono);font-weight:400;font-size:11px;color:var(--mute
 .row{display:grid;grid-template-columns:64px 1fr 1fr;gap:8px;align-items:end}
 .tag{font-family:var(--display);font-weight:700;font-size:15px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);padding-bottom:12px}
 .tag.t{color:var(--accent)}
+.tag{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
+.mic{display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border-radius:50%;color:inherit}
+.mic.on{background:var(--bad);border-color:var(--bad);color:#fff;animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 8px rgba(226,102,79,.25)}}
+@media (prefers-reduced-motion:reduce){.mic.on{animation:none}}
+.sub .heard{color:var(--fg)}
 label{display:flex;flex-direction:column;gap:4px;font-size:11px;letter-spacing:.12em;color:var(--muted);text-transform:uppercase;min-width:0}
 input[type=text]{font-family:var(--mono);font-size:20px;font-variant-numeric:tabular-nums;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:3px;padding:10px;width:100%}
 input:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
@@ -109,12 +115,12 @@ button:disabled:hover{border-color:var(--line);color:var(--fg)}
 
   <div class="panel">
     <div class="row">
-      <div class="tag">Base</div>
+      <div class="tag"><span>Base</span><button type="button" class="mic" data-mic="b" aria-label="Say base coordinates" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div>
       <label for="bx">X<input id="bx" type="text" inputmode="decimal" autocomplete="off" value="84.71"></label>
       <label for="by">Y<input id="by" type="text" inputmode="decimal" autocomplete="off" value="71.15"></label>
     </div>
     <div class="row">
-      <div class="tag t">Target</div>
+      <div class="tag t"><span>Target</span><button type="button" class="mic" data-mic="t" aria-label="Say target coordinates" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div>
       <label for="tx">X<input id="tx" type="text" inputmode="decimal" autocomplete="off" value="79.39"></label>
       <label for="ty">Y<input id="ty" type="text" inputmode="decimal" autocomplete="off" value="68.74"></label>
     </div>
@@ -216,6 +222,52 @@ function splitPair(text){
     if(p){$(x).value=p.x;$(y).value=p.y;$(y).focus();calc();save()}
   });
 });
+
+// ---- Voice input ----
+// Tap a mic, say "85.72 x 71.15 y" (or "85 point 72 by 71 point 15"). Fills that row.
+function parseSpoken(text){
+  let t=" "+String(text).toLowerCase()+" ";
+  t=t.replace(/(\d)\s*(?:point|dot)\s*(\d)/g,"$1.$2")         // "85 point 72"
+     .replace(/\b(ex|eggs|axe|acts)\b/g,"x").replace(/\b(why|wye)\b/g,"y")
+     .replace(/(\d),(\d)/g,"$1.$2");                            // "85,72" in some locales
+  const parts=[...t.matchAll(/(\d+(?:\.\d+)?)\s*([xy])?(?![a-z])/g)].map(m=>{
+    let v=m[1];
+    if(!v.includes(".")&&v.length>=4)v=v.slice(0,-2)+"."+v.slice(-2); // "8572" heard without the point
+    return {v,l:m[2]||""};
+  });
+  if(parts.length<2)return null;
+  const [a,b]=parts;
+  if(a.l==="y"||b.l==="x")return {x:b.v,y:a.v};
+  return {x:a.v,y:b.v};
+}
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let rec=null,activeMic=null;
+function stopMic(){if(activeMic){activeMic.classList.remove("on");activeMic=null}}
+if(SR){
+  document.querySelectorAll(".mic").forEach(btn=>{
+    btn.hidden=false;
+    btn.addEventListener("click",()=>{
+      if(rec){try{rec.abort()}catch(e){}rec=null;if(activeMic===btn){stopMic();return}stopMic()}
+      const row=btn.dataset.mic,[xi,yi]=row==="b"?["bx","by"]:["tx","ty"];
+      rec=new SR();rec.lang="en-US";rec.interimResults=false;rec.maxAlternatives=5;rec.continuous=false;
+      activeMic=btn;btn.classList.add("on");$("sub").textContent="Listening… say X then Y";
+      rec.onresult=e=>{
+        const alts=[...e.results[0]].map(a=>a.transcript);
+        let p=null,heard=alts[0]||"";
+        for(const a of alts){p=parseSpoken(a);if(p){heard=a;break}}
+        if(!p){$("sub").innerHTML=`Heard "<span class="heard"></span>". Need two numbers, try again.`;$("sub").querySelector(".heard").textContent=heard;return}
+        $(xi).value=p.x;$(yi).value=p.y;calc();save();
+        const s=$("sub");s.innerHTML+=` · heard "<span class="heard"></span>"`;s.querySelector(".heard").textContent=heard;
+      };
+      rec.onerror=e=>{
+        const msg={"not-allowed":"Mic blocked. Allow microphone access for this site in your settings.","service-not-allowed":"Voice isn't available in this mode. Try the page in your browser instead.","no-speech":"Didn't hear anything. Tap the mic and try again.","network":"Voice needs a signal. Type the numbers for now."}[e.error]||"Voice didn't work. Tap the mic to try again.";
+        $("sub").textContent=msg;
+      };
+      rec.onend=()=>{stopMic();rec=null};
+      try{rec.start()}catch(err){stopMic();rec=null;$("sub").textContent="Voice didn't start. Tap the mic again."}
+    });
+  });
+}
 
 ids.forEach((id,i)=>{
   $(id).addEventListener("input",()=>{calc();save()});
